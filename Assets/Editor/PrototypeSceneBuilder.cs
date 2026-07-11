@@ -126,11 +126,16 @@ public static class PrototypeSceneBuilder
         Debug.Log("[PrototypeSceneBuilder] 完了: " + ScenePath + " を生成しました。Play → Host で開始できます。");
     }
 
-    static GameObject BuildPlayerPrefab(Material mat)
+    static GameObject BuildPlayerPrefab(Material unused)
     {
+        // ルートは物理用のカプセル(見た目メッシュは外し、カエルの見た目を子に付ける)
         var go = GameObject.CreatePrimitive(PrimitiveType.Capsule);
         go.name = "Player";
-        go.GetComponent<Renderer>().sharedMaterial = mat;
+        Object.DestroyImmediate(go.GetComponent<MeshRenderer>());
+        Object.DestroyImmediate(go.GetComponent<MeshFilter>());
+        var col = go.GetComponent<CapsuleCollider>();
+        col.height = 1.2f;   // カエルサイズに合わせて低め(接地/浮きの見た目が自然に)
+        col.radius = 0.5f;
 
         var rb = go.AddComponent<Rigidbody>();
         rb.mass = 1f;
@@ -142,11 +147,96 @@ public static class PrototypeSceneBuilder
 
         go.AddComponent<NetworkObject>();
         go.AddComponent<ClientNetworkTransform>();
-        go.AddComponent<PlayerSwim>();
+        var swim = go.AddComponent<PlayerSwim>();
+
+        // --- カエルの見た目(コライダー無し。物理はルートのカプセルのまま) ---
+        var frogMat = MakeMaterial("FrogMat", new Color(0.36f, 0.68f, 0.38f));
+        var eyeWhiteMat = MakeMaterial("EyeWhiteMat", new Color(0.97f, 0.97f, 0.92f));
+        var darkMat = MakeMaterial("DarkMat", new Color(0.08f, 0.08f, 0.10f));
+
+        // Model: 無スケールのルート(非一様スケールで子が歪まないよう分離)。ボブ/ワドルで動かす対象
+        var model = AddNode("Model", go.transform, Vector3.zero);
+
+        // 胴(前後に長い潰し球) — 葉ノード(自身だけ非一様スケール)
+        AddVisual(PrimitiveType.Sphere, "BodyMesh", model.transform,
+            new Vector3(0f, 0f, 0f), new Vector3(1.0f, 0.85f, 1.3f), frogMat);
+        // 口(前面の暗い線)
+        AddVisual(PrimitiveType.Cube, "Mouth", model.transform,
+            new Vector3(0f, -0.05f, 0.62f), new Vector3(0.5f, 0.05f, 0.06f), darkMat);
+
+        // 目(頭上前方に出っ張る2つ)
+        BuildEye(model.transform, -0.26f, frogMat, eyeWhiteMat, darkMat);
+        BuildEye(model.transform, 0.26f, frogMat, eyeWhiteMat, darkMat);
+
+        // 顔の位置(水面判定に使用)= 目のライン。カエルは目だけ水面に出して浮く
+        var face = AddNode("FacePoint", model.transform, new Vector3(0f, 0.42f, 0.5f));
+        swim.facePoint = face.transform;
+
+        // 前腕(肩ピボット＋下腕)
+        var frontArmL = BuildLimb("FrontArmL", model.transform,
+            new Vector3(-0.42f, -0.05f, 0.32f), new Vector3(15f, 0f, 12f), 0.45f, 0.13f, frogMat);
+        var frontArmR = BuildLimb("FrontArmR", model.transform,
+            new Vector3(0.42f, -0.05f, 0.32f), new Vector3(15f, 0f, -12f), 0.45f, 0.13f, frogMat);
+        // 後脚(腿ピボット＋脛)。外＋後ろに splay
+        var backLegL = BuildLimb("BackLegL", model.transform,
+            new Vector3(-0.4f, -0.1f, -0.28f), new Vector3(35f, 0f, 22f), 0.6f, 0.16f, frogMat);
+        var backLegR = BuildLimb("BackLegR", model.transform,
+            new Vector3(0.4f, -0.1f, -0.28f), new Vector3(35f, 0f, -22f), 0.6f, 0.16f, frogMat);
+
+        // コードモーション
+        var anim = go.AddComponent<SwimAnimator>();
+        anim.body = model.transform;
+        anim.frontArmL = frontArmL; anim.frontArmR = frontArmR;
+        anim.backLegL = backLegL; anim.backLegR = backLegR;
 
         var prefab = PrefabUtility.SaveAsPrefabAsset(go, PlayerPrefabPath);
         Object.DestroyImmediate(go);
         return prefab;
+    }
+
+    /// <summary>コライダーを外した見た目専用プリミティブを子として追加する。</summary>
+    static GameObject AddVisual(PrimitiveType type, string name, Transform parent,
+        Vector3 localPos, Vector3 localScale, Material mat)
+    {
+        var v = GameObject.CreatePrimitive(type);
+        v.name = name;
+        Object.DestroyImmediate(v.GetComponent<Collider>());
+        v.transform.SetParent(parent, false);
+        v.transform.localPosition = localPos;
+        v.transform.localScale = localScale;
+        v.GetComponent<Renderer>().sharedMaterial = mat;
+        return v;
+    }
+
+    /// <summary>空の子ノード(ピボット/マーカー)を追加する。</summary>
+    static GameObject AddNode(string name, Transform parent, Vector3 localPos)
+    {
+        var n = new GameObject(name);
+        n.transform.SetParent(parent, false);
+        n.transform.localPosition = localPos;
+        return n;
+    }
+
+    /// <summary>ピボット(回転の支点)＋下方向の手足メッシュ。返すのはピボット Transform。</summary>
+    static Transform BuildLimb(string name, Transform parent, Vector3 pivotPos, Vector3 pivotEuler,
+        float length, float radius, Material mat)
+    {
+        var pivot = AddNode(name, parent, pivotPos);
+        pivot.transform.localEulerAngles = pivotEuler;
+        var limb = AddVisual(PrimitiveType.Capsule, name + "Mesh", pivot.transform,
+            new Vector3(0f, -length * 0.5f, 0f), new Vector3(radius, length * 0.5f, radius), mat);
+        return pivot.transform;
+    }
+
+    /// <summary>カエルの目(緑の出っ張り＋白目＋瞳)。</summary>
+    static void BuildEye(Transform parent, float x, Material bumpMat, Material whiteMat, Material pupilMat)
+    {
+        var bump = AddVisual(PrimitiveType.Sphere, "EyeBump", parent,
+            new Vector3(x, 0.42f, 0.24f), Vector3.one * 0.34f, bumpMat);
+        AddVisual(PrimitiveType.Sphere, "EyeWhite", bump.transform,
+            new Vector3(0f, 0.2f, 0.5f), Vector3.one * 0.7f, whiteMat);
+        AddVisual(PrimitiveType.Sphere, "Pupil", bump.transform,
+            new Vector3(0f, 0.25f, 0.85f), Vector3.one * 0.34f, pupilMat);
     }
 
     static void RegisterNetworkPrefabs(NetworkManager nm)

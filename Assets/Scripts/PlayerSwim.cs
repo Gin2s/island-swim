@@ -27,6 +27,10 @@ public class PlayerSwim : NetworkBehaviour
     public float groundCheckDist = 0.35f;
     public LayerMask groundMask = ~0;
 
+    [Header("見た目")]
+    [Tooltip("顔(頭)の位置。水面より上かどうかの判定に使う。未設定ならカプセル上端で代用。")]
+    public Transform facePoint;
+
     [Header("スタミナ")]
     public float maxStamina = 100f;
     public float swimDrain = 7f;        // 泳ぎ中の消費/秒
@@ -117,8 +121,9 @@ public class PlayerSwim : NetworkBehaviour
 
         // 水域か(真下の地形が水面より下 / 地形が無い)
         bool overWater = !hitGround || hit.point.y < waterLevel - 0.1f;
-        // 頭(カプセル上端)が水面より上か
-        bool headAboveWater = (transform.position.y + capsuleHalf) > waterLevel;
+        // 顔(頭)が水面より上か。FacePoint があればその高さ、無ければカプセル上端で代用。
+        float faceY = facePoint != null ? facePoint.position.y : transform.position.y + capsuleHalf;
+        bool headAboveWater = faceY > waterLevel;
         // 地上/浅瀬扱い = 足がつく かつ 顔(頭)が水面上。
         // → 頭が水没する深さなら足がついても泳ぎ。深場は浮力で顔が出ても足がつかず泳ぎのまま。
         bool onLand = grounded && headAboveWater;
