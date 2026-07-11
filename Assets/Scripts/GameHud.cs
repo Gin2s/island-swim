@@ -65,8 +65,8 @@ public class GameHud : MonoBehaviour
         float x = (Screen.width - w) * 0.5f;
         float y = Screen.height - 88f;
 
-        Color fill = player.Exhausted ? new Color(0.85f, 0.2f, 0.2f)
-                   : player.Stamina01 < 0.3f ? new Color(0.9f, 0.6f, 0.15f)
+        Color fill = player.Stamina01 < 0.15f ? new Color(0.85f, 0.2f, 0.2f)
+                   : player.Stamina01 < 0.35f ? new Color(0.9f, 0.6f, 0.15f)
                    : new Color(0.3f, 0.8f, 0.4f);
 
         GUI.color = new Color(0f, 0f, 0f, 0.55f);
@@ -74,8 +74,6 @@ public class GameHud : MonoBehaviour
         GUI.color = fill;
         GUI.DrawTexture(new Rect(x, y, w * Mathf.Clamp01(player.Stamina01), h), bar);
         GUI.color = Color.white;
-
-        GUI.Label(new Rect(x, y - 20f, w, 20f),
-            player.Exhausted ? "スタミナ(息切れ!)" : "スタミナ");
+        GUI.Label(new Rect(x, y - 20f, w, 20f), "スタミナ (尽きると溺れて島へ戻される)");
     }
 }

@@ -34,7 +34,7 @@ public class PlayerSwim : NetworkBehaviour
     public float treadDrain = 3f;       // 水中静止(立ち泳ぎ)の消費/秒
     public float recoverRate = 30f;     // 陸上での回復/秒
     public float sprintMultiplier = 1.6f;   // スプリント時の速度倍率
-    public float exhaustedSpeedMul = 0.4f;  // 息切れ時の速度倍率
+    public float graceTime = 2f;            // スタミナ0後、通常どおり動ける猶予(隠れスタミナ)
 
     Rigidbody rb;
     Transform camT;
@@ -43,11 +43,15 @@ public class PlayerSwim : NetworkBehaviour
     bool inWater;
     bool jumpQueued;
     float stamina;
-    bool exhausted;
+    float graceTimer;
+    Vector3 respawnPoint;
 
     /// <summary>スタミナ割合 0..1(HUD 表示用)。</summary>
     public float Stamina01 => maxStamina > 0f ? stamina / maxStamina : 0f;
-    public bool Exhausted => exhausted;
+    /// <summary>隠れスタミナ(猶予)中か。</summary>
+    public bool InGrace => graceTimer > 0f;
+    /// <summary>猶予の経過割合 0..1(1 でリスポーン)。</summary>
+    public float Grace01 => graceTime > 0f ? Mathf.Clamp01(graceTimer / graceTime) : 1f;
 
     void Awake()
     {
@@ -71,6 +75,7 @@ public class PlayerSwim : NetworkBehaviour
             Vector3 spawn = new Vector3((OwnerClientId % 4) * 2.5f - 1.25f, 1.5f, -26f);
             transform.position = spawn;
             rb.position = spawn;
+            respawnPoint = spawn;
 
             AcquireCamera();
         }
@@ -104,13 +109,20 @@ public class PlayerSwim : NetworkBehaviour
 
         float dt = Time.fixedDeltaTime;
 
-        // 接地判定(斜面に沿わせるため法線も取得)
-        grounded = Physics.Raycast(transform.position, Vector3.down, out RaycastHit hit,
-            capsuleHalf + groundCheckDist, groundMask, QueryTriggerInteraction.Ignore);
+        // 真下の地形を長いレイで探査(接地・法線・水域判定をまとめて行う)
+        bool hitGround = Physics.Raycast(transform.position, Vector3.down, out RaycastHit hit,
+            60f, groundMask, QueryTriggerInteraction.Ignore);
+        grounded = hitGround && (transform.position.y - hit.point.y) <= capsuleHalf + groundCheckDist;
         Vector3 groundNormal = grounded ? hit.normal : Vector3.up;
 
-        // 水中判定(カプセル中心が水面より下)
-        inWater = transform.position.y < waterLevel;
+        // 水域か(真下の地形が水面より下 / 地形が無い)
+        bool overWater = !hitGround || hit.point.y < waterLevel - 0.1f;
+        // 頭(カプセル上端)が水面より上か
+        bool headAboveWater = (transform.position.y + capsuleHalf) > waterLevel;
+        // 地上/浅瀬扱い = 足がつく かつ 顔(頭)が水面上。
+        // → 頭が水没する深さなら足がついても泳ぎ。深場は浮力で顔が出ても足がつかず泳ぎのまま。
+        bool onLand = grounded && headAboveWater;
+        inWater = !onLand && overWater;
 
         // --- 入力(カメラ相対・水平) ---
         Vector3 input = new Vector3(Input.GetAxisRaw("Horizontal"), 0f, Input.GetAxisRaw("Vertical"));
@@ -125,15 +137,27 @@ public class PlayerSwim : NetworkBehaviour
 
         // --- スタミナ(水中で消費・陸上で回復) ---
         bool moving = dir.sqrMagnitude > 0.01f;
-        bool sprinting = inWater && moving && !exhausted && stamina > 0f && Input.GetKey(KeyCode.LeftShift);
+        bool sprinting = inWater && moving && stamina > 0f && Input.GetKey(KeyCode.LeftShift);
         if (inWater)
             stamina -= (moving ? (sprinting ? sprintDrain : swimDrain) : treadDrain) * dt;
         else if (grounded)
             stamina += recoverRate * dt;
         stamina = Mathf.Clamp(stamina, 0f, maxStamina);
-        // 息切れは 0 で発生し、25% まで回復するまで継続(チラつき防止のヒステリシス)
-        if (stamina <= 0f) exhausted = true;
-        else if (stamina >= maxStamina * 0.25f) exhausted = false;
+
+        // 最後に立った陸地(水面上の島)をチェックポイントに
+        if (grounded && !overWater) respawnPoint = transform.position;
+
+        // スタミナ0後の猶予(隠れスタミナ): graceTime 秒は通常どおり動ける。
+        // 猶予中に島へ着けなければ最後の島へリスポーン。
+        if (stamina <= 0f && inWater)
+        {
+            graceTimer += dt;
+            if (graceTimer >= graceTime) { Respawn(); return; }
+        }
+        else
+        {
+            graceTimer = 0f;
+        }
 
         Vector3 vel = rb.linearVelocity;
 
@@ -142,19 +166,29 @@ public class PlayerSwim : NetworkBehaviour
             // 泳ぎ: 水平移動＋浮力(スプリント/息切れで速度が変わる)
             float sp = swimSpeed;
             if (sprinting) sp *= sprintMultiplier;
-            if (exhausted) sp *= exhaustedSpeedMul;
 
             Vector3 horiz = new Vector3(vel.x, 0f, vel.z);
             horiz = Vector3.MoveTowards(horiz, dir * sp, acceleration * dt);
             vel.x = horiz.x;
             vel.z = horiz.z;
 
-            float submerge = waterLevel - transform.position.y;
-            float up = submerge * buoyancy - vel.y * verticalDamp;
-            if (Input.GetKey(KeyCode.Space)) up += diveSpeed * 6f;
-            if (Input.GetKey(KeyCode.LeftControl)) up -= diveSpeed * 6f;
-            vel.y += up * dt;
-            rb.useGravity = false;
+            // 垂直: 実際に水没している間だけ浮力。水面より上では重力で戻す
+            // → 浮力と重力で上下動(ボブ)が出る。Space で押し上げても体が水面上に
+            //   張り付いてスライドしない。
+            if (transform.position.y < waterLevel)
+            {
+                float submerge = waterLevel - transform.position.y;
+                float up = submerge * buoyancy - vel.y * verticalDamp;
+                if (Input.GetKey(KeyCode.Space)) up += diveSpeed * 6f;
+                if (Input.GetKey(KeyCode.LeftControl)) up -= diveSpeed * 6f;
+                vel.y += up * dt;
+                rb.useGravity = false;
+            }
+            else
+            {
+                rb.useGravity = true;
+            }
+            jumpQueued = false; // 水中では Space は浮上でありジャンプではない
         }
         else if (grounded)
         {
@@ -188,5 +222,15 @@ public class PlayerSwim : NetworkBehaviour
             Quaternion target = Quaternion.LookRotation(dir, Vector3.up);
             rb.MoveRotation(Quaternion.Slerp(rb.rotation, target, turnSpeed * Time.fixedDeltaTime));
         }
+    }
+
+    void Respawn()
+    {
+        Vector3 p = respawnPoint + Vector3.up * 0.5f;
+        transform.position = p;
+        rb.position = p;
+        rb.linearVelocity = Vector3.zero;
+        stamina = maxStamina;
+        graceTimer = 0f;
     }
 }
