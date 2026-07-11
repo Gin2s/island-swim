@@ -29,6 +29,7 @@ public class PlayerSwim : NetworkBehaviour
 
     Rigidbody rb;
     Transform camT;
+    float capsuleHalf = 1f;
     bool grounded;
     bool inWater;
     bool jumpQueued;
@@ -39,6 +40,9 @@ public class PlayerSwim : NetworkBehaviour
         rb.interpolation = RigidbodyInterpolation.Interpolate;
         rb.collisionDetectionMode = CollisionDetectionMode.ContinuousDynamic;
         rb.constraints = RigidbodyConstraints.FreezeRotationX | RigidbodyConstraints.FreezeRotationZ;
+
+        var cap = GetComponent<CapsuleCollider>();
+        if (cap != null) capsuleHalf = cap.height * 0.5f;
     }
 
     public override void OnNetworkSpawn()
@@ -46,8 +50,8 @@ public class PlayerSwim : NetworkBehaviour
         if (IsOwner)
         {
             // プレイヤーごとに別位置へ配置(原点での重なりを防ぐ)。
-            // スタート島(z=-12)の手前に横並びでスポーン。
-            Vector3 spawn = new Vector3((OwnerClientId % 4) * 2.5f - 1.25f, 1f, -8f);
+            // スタート島(z=-10)の南側の浅瀬に横並びでスポーン → 泳いで/歩いて上陸できる。
+            Vector3 spawn = new Vector3((OwnerClientId % 4) * 2.5f - 1.25f, 1.5f, -26f);
             transform.position = spawn;
             rb.position = spawn;
 
@@ -81,17 +85,17 @@ public class PlayerSwim : NetworkBehaviour
     {
         if (!IsOwner || rb.isKinematic) return;
 
-        // 接地判定
-        grounded = Physics.Raycast(transform.position, Vector3.down,
-            GetComponent<CapsuleCollider>() != null
-                ? GetComponent<CapsuleCollider>().height * 0.5f + groundCheckDist
-                : 1f + groundCheckDist,
-            groundMask, QueryTriggerInteraction.Ignore);
+        float dt = Time.fixedDeltaTime;
+
+        // 接地判定(斜面に沿わせるため法線も取得)
+        grounded = Physics.Raycast(transform.position, Vector3.down, out RaycastHit hit,
+            capsuleHalf + groundCheckDist, groundMask, QueryTriggerInteraction.Ignore);
+        Vector3 groundNormal = grounded ? hit.normal : Vector3.up;
 
         // 水中判定(カプセル中心が水面より下)
         inWater = transform.position.y < waterLevel;
 
-        // --- 入力(カメラ相対) ---
+        // --- 入力(カメラ相対・水平) ---
         Vector3 input = new Vector3(Input.GetAxisRaw("Horizontal"), 0f, Input.GetAxisRaw("Vertical"));
         Vector3 dir = Vector3.zero;
         if (input.sqrMagnitude > 0.01f)
@@ -102,37 +106,45 @@ public class PlayerSwim : NetworkBehaviour
             dir = (fwd.normalized * input.z + right.normalized * input.x).normalized;
         }
 
-        float speed = inWater ? swimSpeed : walkSpeed;
-        Vector3 targetVel = dir * speed;
-
-        // 水平方向の速度を目標へ寄せる
         Vector3 vel = rb.linearVelocity;
-        Vector3 horiz = new Vector3(vel.x, 0f, vel.z);
-        horiz = Vector3.MoveTowards(horiz, targetVel, acceleration * Time.fixedDeltaTime);
-        vel.x = horiz.x;
-        vel.z = horiz.z;
 
         if (inWater)
         {
-            // 浮力: 沈むほど強く押し上げ、上下揺れを減衰
+            // 泳ぎ: 水平移動＋浮力
+            Vector3 horiz = new Vector3(vel.x, 0f, vel.z);
+            horiz = Vector3.MoveTowards(horiz, dir * swimSpeed, acceleration * dt);
+            vel.x = horiz.x;
+            vel.z = horiz.z;
+
             float submerge = waterLevel - transform.position.y;
             float up = submerge * buoyancy - vel.y * verticalDamp;
-
-            // Space で浮上 / Left Ctrl で潜水
             if (Input.GetKey(KeyCode.Space)) up += diveSpeed * 6f;
             if (Input.GetKey(KeyCode.LeftControl)) up -= diveSpeed * 6f;
-
-            vel.y += up * Time.fixedDeltaTime;
+            vel.y += up * dt;
             rb.useGravity = false;
         }
-        else
+        else if (grounded)
         {
-            rb.useGravity = true;
+            // 接地: 地形の法線に沿って移動 → 斜面を歩いて登れる/滑り落ちない
+            Vector3 slopeDir = Vector3.ProjectOnPlane(dir, groundNormal).normalized;
+            Vector3 target = slopeDir * walkSpeed;
+            vel = Vector3.MoveTowards(vel, target, acceleration * dt);
+            rb.useGravity = false; // 斜面での滑落防止
             if (jumpQueued)
             {
                 vel.y = jumpForce;
                 jumpQueued = false;
+                rb.useGravity = true;
             }
+        }
+        else
+        {
+            // 空中: 水平のみ制御、上下は重力
+            Vector3 horiz = new Vector3(vel.x, 0f, vel.z);
+            horiz = Vector3.MoveTowards(horiz, dir * walkSpeed, acceleration * dt);
+            vel.x = horiz.x;
+            vel.z = horiz.z;
+            rb.useGravity = true;
         }
 
         rb.linearVelocity = vel;
