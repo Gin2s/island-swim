@@ -27,12 +27,27 @@ public class PlayerSwim : NetworkBehaviour
     public float groundCheckDist = 0.35f;
     public LayerMask groundMask = ~0;
 
+    [Header("スタミナ")]
+    public float maxStamina = 100f;
+    public float swimDrain = 7f;        // 泳ぎ中の消費/秒
+    public float sprintDrain = 16f;     // スプリント時の消費/秒
+    public float treadDrain = 3f;       // 水中静止(立ち泳ぎ)の消費/秒
+    public float recoverRate = 30f;     // 陸上での回復/秒
+    public float sprintMultiplier = 1.6f;   // スプリント時の速度倍率
+    public float exhaustedSpeedMul = 0.4f;  // 息切れ時の速度倍率
+
     Rigidbody rb;
     Transform camT;
     float capsuleHalf = 1f;
     bool grounded;
     bool inWater;
     bool jumpQueued;
+    float stamina;
+    bool exhausted;
+
+    /// <summary>スタミナ割合 0..1(HUD 表示用)。</summary>
+    public float Stamina01 => maxStamina > 0f ? stamina / maxStamina : 0f;
+    public bool Exhausted => exhausted;
 
     void Awake()
     {
@@ -43,6 +58,8 @@ public class PlayerSwim : NetworkBehaviour
 
         var cap = GetComponent<CapsuleCollider>();
         if (cap != null) capsuleHalf = cap.height * 0.5f;
+
+        stamina = maxStamina;
     }
 
     public override void OnNetworkSpawn()
@@ -106,13 +123,29 @@ public class PlayerSwim : NetworkBehaviour
             dir = (fwd.normalized * input.z + right.normalized * input.x).normalized;
         }
 
+        // --- スタミナ(水中で消費・陸上で回復) ---
+        bool moving = dir.sqrMagnitude > 0.01f;
+        bool sprinting = inWater && moving && !exhausted && stamina > 0f && Input.GetKey(KeyCode.LeftShift);
+        if (inWater)
+            stamina -= (moving ? (sprinting ? sprintDrain : swimDrain) : treadDrain) * dt;
+        else if (grounded)
+            stamina += recoverRate * dt;
+        stamina = Mathf.Clamp(stamina, 0f, maxStamina);
+        // 息切れは 0 で発生し、25% まで回復するまで継続(チラつき防止のヒステリシス)
+        if (stamina <= 0f) exhausted = true;
+        else if (stamina >= maxStamina * 0.25f) exhausted = false;
+
         Vector3 vel = rb.linearVelocity;
 
         if (inWater)
         {
-            // 泳ぎ: 水平移動＋浮力
+            // 泳ぎ: 水平移動＋浮力(スプリント/息切れで速度が変わる)
+            float sp = swimSpeed;
+            if (sprinting) sp *= sprintMultiplier;
+            if (exhausted) sp *= exhaustedSpeedMul;
+
             Vector3 horiz = new Vector3(vel.x, 0f, vel.z);
-            horiz = Vector3.MoveTowards(horiz, dir * swimSpeed, acceleration * dt);
+            horiz = Vector3.MoveTowards(horiz, dir * sp, acceleration * dt);
             vel.x = horiz.x;
             vel.z = horiz.z;
 

@@ -9,6 +9,7 @@ using UnityEngine;
 public class GameHud : MonoBehaviour
 {
     GUIStyle big;
+    Texture2D bar;
 
     void OnGUI()
     {
@@ -17,6 +18,12 @@ public class GameHud : MonoBehaviour
 
         if (big == null)
             big = new GUIStyle(GUI.skin.label) { fontSize = 28, fontStyle = FontStyle.Bold };
+        if (bar == null)
+        {
+            bar = new Texture2D(1, 1);
+            bar.SetPixel(0, 0, Color.white);
+            bar.Apply();
+        }
 
         GUILayout.BeginArea(new Rect(12, 12, 260, 220));
 
@@ -40,8 +47,35 @@ public class GameHud : MonoBehaviour
 
         if (nm.IsClient || nm.IsServer)
         {
-            GUI.Label(new Rect(12, Screen.height - 60, 600, 50),
-                "WASD: 泳ぐ/歩く   Space: 浮上/ジャンプ   Ctrl: 潜る   マウス: 視点");
+            DrawStaminaBar(nm);
+            GUI.Label(new Rect(12, Screen.height - 60, 700, 50),
+                "WASD: 泳ぐ/歩く   Shift: 加速   Space: 浮上/ジャンプ   Ctrl: 潜る   マウス: 視点");
         }
+    }
+
+    void DrawStaminaBar(NetworkManager nm)
+    {
+        // このインスタンスの自分のプレイヤーのスタミナを表示
+        var local = nm.LocalClient;
+        if (local == null || local.PlayerObject == null) return;
+        var player = local.PlayerObject.GetComponent<PlayerSwim>();
+        if (player == null) return;
+
+        float w = 300f, h = 18f;
+        float x = (Screen.width - w) * 0.5f;
+        float y = Screen.height - 88f;
+
+        Color fill = player.Exhausted ? new Color(0.85f, 0.2f, 0.2f)
+                   : player.Stamina01 < 0.3f ? new Color(0.9f, 0.6f, 0.15f)
+                   : new Color(0.3f, 0.8f, 0.4f);
+
+        GUI.color = new Color(0f, 0f, 0f, 0.55f);
+        GUI.DrawTexture(new Rect(x - 2f, y - 2f, w + 4f, h + 4f), bar);
+        GUI.color = fill;
+        GUI.DrawTexture(new Rect(x, y, w * Mathf.Clamp01(player.Stamina01), h), bar);
+        GUI.color = Color.white;
+
+        GUI.Label(new Rect(x, y - 20f, w, 20f),
+            player.Exhausted ? "スタミナ(息切れ!)" : "スタミナ");
     }
 }
