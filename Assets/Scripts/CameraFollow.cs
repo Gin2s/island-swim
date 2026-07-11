@@ -1,8 +1,11 @@
+using Unity.Netcode;
 using UnityEngine;
 
 /// <summary>
 /// マウスで見回せる三人称追従カメラ。
-/// ターゲット(ローカルプレイヤー)は OnNetworkSpawn 時に SetTarget で渡される。
+/// 追従対象は毎フレーム「このインスタンスの自分のプレイヤー」
+/// (NetworkManager.LocalClient.PlayerObject)を自動取得する。
+/// これにより Host/Client どちらのインスタンスでも確実に自分のキャラを映す。
 /// </summary>
 public class CameraFollow : MonoBehaviour
 {
@@ -28,8 +31,19 @@ public class CameraFollow : MonoBehaviour
         if (t != null) yaw = t.eulerAngles.y;
     }
 
+    /// <summary>このインスタンスの「自分のプレイヤー」を取得して追従対象にする。</summary>
+    void AcquireLocalPlayer()
+    {
+        var nm = NetworkManager.Singleton;
+        if (nm == null || !nm.IsClient) return;
+        var local = nm.LocalClient;
+        if (local != null && local.PlayerObject != null)
+            SetTarget(local.PlayerObject.transform);
+    }
+
     void LateUpdate()
     {
+        if (target == null) AcquireLocalPlayer();
         if (target == null) return;
 
         if (Input.GetMouseButton(1) || Input.GetKey(KeyCode.LeftAlt) == false)

@@ -18,6 +18,7 @@ public static class PrototypeSceneBuilder
     const string PrefabDir = "Assets/Prefabs";
     const string MatDir = "Assets/Materials";
     const string PlayerPrefabPath = PrefabDir + "/Player.prefab";
+    const string GameManagerPrefabPath = PrefabDir + "/GameManager.prefab";
 
     [MenuItem("Tools/Island Swim/Build Prototype Scene")]
     public static void Build()
@@ -88,13 +89,17 @@ public static class PrototypeSceneBuilder
         nm.NetworkConfig.NetworkTransport = utp;
         nm.NetworkConfig.PlayerPrefab = playerPrefab;
         nm.NetworkConfig.ConnectionApproval = false;
-        nm.NetworkConfig.EnableSceneManagement = false; // 単一シーンプロトタイプ
-        nmGO.AddComponent<GameHud>();
+        // シーン配置の NetworkObject を一切置かない構成なのでシーン管理は不要。
+        // (在シーン NetworkObject があると接続時の同期展開で NRE の原因になる)
+        nm.NetworkConfig.EnableSceneManagement = false;
 
-        // --- GameManager (シーン配置の NetworkObject) ---
-        var gmGO = new GameObject("GameManager");
-        gmGO.AddComponent<NetworkObject>();
-        gmGO.AddComponent<GameManager>();
+        // GameManager はシーンに置かず、動的スポーン用プレハブとして登録する。
+        var gmPrefab = BuildGameManagerPrefab();
+        RegisterNetworkPrefabs(nm);
+
+        nmGO.AddComponent<GameHud>();
+        var bootstrap = nmGO.AddComponent<GameBootstrap>();
+        bootstrap.gameManagerPrefab = gmPrefab; // ホスト起動時に動的スポーン
 
         // --- カメラ ---
         var cam = Camera.main;
@@ -143,9 +148,43 @@ public static class PrototypeSceneBuilder
         return prefab;
     }
 
+    static void RegisterNetworkPrefabs(NetworkManager nm)
+    {
+        // NGO は新規ネットワークプレハブ(Player/GameManager)を DefaultNetworkPrefabs.asset へ
+        // 自動追加するが、NetworkManager がそのリストを参照していないとクライアント側で
+        // 「NetworkPrefab could not be found」になる。ここで明示的に参照させる。
+        var list = AssetDatabase.LoadAssetAtPath<NetworkPrefabsList>("Assets/DefaultNetworkPrefabs.asset");
+        if (list == null)
+        {
+            Debug.LogWarning("[PrototypeSceneBuilder] DefaultNetworkPrefabs.asset が見つかりません。プレハブ登録をスキップしました。");
+            return;
+        }
+        if (nm.NetworkConfig.Prefabs.NetworkPrefabsLists == null)
+            nm.NetworkConfig.Prefabs.NetworkPrefabsLists = new System.Collections.Generic.List<NetworkPrefabsList>();
+        if (!nm.NetworkConfig.Prefabs.NetworkPrefabsLists.Contains(list))
+            nm.NetworkConfig.Prefabs.NetworkPrefabsLists.Add(list);
+    }
+
+    static GameObject BuildGameManagerPrefab()
+    {
+        var go = new GameObject("GameManager");
+        go.AddComponent<NetworkObject>();
+        go.AddComponent<GameManager>();
+        var prefab = PrefabUtility.SaveAsPrefabAsset(go, GameManagerPrefabPath);
+        Object.DestroyImmediate(go);
+        return prefab;
+    }
+
     static Material MakeMaterial(string name, Color color)
     {
         string path = MatDir + "/" + name + ".mat";
+        // 再実行しても壊れないよう、既存があれば色だけ更新して使い回す(冪等)。
+        var existing = AssetDatabase.LoadAssetAtPath<Material>(path);
+        if (existing != null)
+        {
+            existing.color = color;
+            return existing;
+        }
         var shader = Shader.Find("Standard") ?? Shader.Find("Universal Render Pipeline/Lit");
         var mat = new Material(shader) { name = name };
         mat.color = color;

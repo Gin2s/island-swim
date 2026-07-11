@@ -45,24 +45,34 @@ public class PlayerSwim : NetworkBehaviour
     {
         if (IsOwner)
         {
-            var cam = Camera.main;
-            if (cam != null)
-            {
-                camT = cam.transform;
-                var follow = cam.GetComponent<CameraFollow>();
-                if (follow != null) follow.SetTarget(transform);
-            }
+            // プレイヤーごとに別位置へ配置(原点での重なりを防ぐ)。
+            // スタート島(z=-12)の手前に横並びでスポーン。
+            Vector3 spawn = new Vector3((OwnerClientId % 4) * 2.5f - 1.25f, 1f, -8f);
+            transform.position = spawn;
+            rb.position = spawn;
+
+            AcquireCamera();
         }
         else
         {
             // 非所有者はネットワーク同期に任せ、物理は止める
             rb.isKinematic = true;
         }
+
+        Debug.Log($"[NetLog] MyId={NetworkManager.Singleton.LocalClientId} Server={IsServer} Host={IsHost} Client={IsClient} | player owner={OwnerClientId} IsOwner={IsOwner} IsLocalPlayer={IsLocalPlayer} pos={transform.position}");
+    }
+
+    void AcquireCamera()
+    {
+        // 移動をカメラ相対にするための参照(追従対象の設定は CameraFollow 側が行う)
+        var cam = Camera.main;
+        if (cam != null) camT = cam.transform;
     }
 
     void Update()
     {
         if (!IsOwner) return;
+        if (camT == null) AcquireCamera(); // タイミングでカメラ取得に失敗した場合の再取得
         if (grounded && Input.GetButtonDown("Jump"))
             jumpQueued = true;
     }
